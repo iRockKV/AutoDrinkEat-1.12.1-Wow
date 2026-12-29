@@ -1,5 +1,5 @@
 -- ============================================================================
--- Base Item Lists (1.12.1 English Client - No Buff Food)
+-- Item Lists (1.12.1 English Client - Order: Mage -> BG -> Normal)
 -- ============================================================================
 
 local MAGE_WATER = {
@@ -22,19 +22,18 @@ local MAGE_FOOD = {
 	"Conjured Muffin",
 }
 
-local AV_ITEMS = {
+local BG_WATER = {
+	"Bottled Alterac Spring Water",
 	"Alterac Manna Biscuit",
 	"Enriched Manna Biscuit",
-	"Bottled Alterac Spring Water",
 }
 
-local WSG_ITEMS = {
+local BG_FOOD = {
+	"Alterac Manna Biscuit",
+	"Enriched Manna Biscuit",
 	"Warsong Gulch Enriched Ration",
 	"Warsong Gulch Field Ration",
 	"Warsong Gulch Iron Ration",
-}
-
-local AB_ITEMS = {
 	"Arathi Basin Enriched Ration",
 	"Arathi Basin Field Ration",
 	"Arathi Basin Iron Ration",
@@ -48,6 +47,7 @@ local NORMAL_WATER = {
 	"Melon Juice",
 	"Ice Cold Milk",
 	"Refreshing Spring Water",
+	"Bubbling Water",	
 }
 
 local NORMAL_FOOD = {
@@ -63,49 +63,30 @@ local NORMAL_FOOD = {
 }
 
 -- ============================================================================
--- Zone Priority Builder
+-- Helpers
 -- ============================================================================
+
+local lastComboUse = 0
+local drinkLockUntil = 0
+local eatLockUntil = 0
 
 local function BuildPriorityList(isWater)
 	local list = {}
-	local zone = GetRealZoneText() or ""
 
-	-- 1. Mage consumables always first
-	local mageList = isWater and MAGE_WATER or MAGE_FOOD
-	for _, item in ipairs(mageList) do
+	for _, item in ipairs(isWater and MAGE_WATER or MAGE_FOOD) do
 		table.insert(list, item)
 	end
 
-	-- 2. Matching BG consumables ONLY inside their respective BG
-	if zone == "Alterac Valley" then
-		for _, item in ipairs(AV_ITEMS) do
-			table.insert(list, item)
-		end
-	elseif zone == "Warsong Gulch" then
-		for _, item in ipairs(WSG_ITEMS) do
-			table.insert(list, item)
-		end
-	elseif zone == "Arathi Basin" then
-		for _, item in ipairs(AB_ITEMS) do
-			table.insert(list, item)
-		end
+	for _, item in ipairs(isWater and BG_WATER or BG_FOOD) do
+		table.insert(list, item)
 	end
 
-	-- 3. Standard consumables
-	local normalList = isWater and NORMAL_WATER or NORMAL_FOOD
-	for _, item in ipairs(normalList) do
+	for _, item in ipairs(isWater and NORMAL_WATER or NORMAL_FOOD) do
 		table.insert(list, item)
 	end
 
 	return list
 end
-
--- ============================================================================
--- Helpers
--- ============================================================================
-
-local lastComboUse = 0
-local lastMacroWater = nil
 
 local function IsComboItem(name)
 	if not name then return false end
@@ -114,11 +95,12 @@ local function IsComboItem(name)
 end
 
 local function HasBuffTexture(texturePart)
+	local needle = string.lower(texturePart)
 	local i = 0
 	while GetPlayerBuff(i) >= 0 do
 		local index = GetPlayerBuff(i)
 		local tex = GetPlayerBuffTexture(index)
-		if tex and string.find(tex, texturePart, 1, true) then
+		if tex and string.find(string.lower(tex), needle, 1, true) then
 			return true
 		end
 		i = i + 1
@@ -127,11 +109,11 @@ local function HasBuffTexture(texturePart)
 end
 
 local function IsAlreadyDrinking()
-	return HasBuffTexture("INV_Drink")
+	return HasBuffTexture("inv_drink") or GetTime() < drinkLockUntil
 end
 
 local function IsAlreadyEating()
-	return HasBuffTexture("INV_Misc_Fork&Knife")
+	return HasBuffTexture("inv_misc_fork&knife") or GetTime() < eatLockUntil
 end
 
 local function FindBestItem(itemList)
@@ -157,69 +139,46 @@ local function FindBestItem(itemList)
 end
 
 -- ============================================================================
--- SuperMacro Display Sync
--- ============================================================================
-
-local function UpdateMacroDisplay()
-	if not GetMacroIndexByName or not EditMacro then return end
-	local macroIndex = GetMacroIndexByName("autorest")
-	if macroIndex and macroIndex > 0 then
-		local waterList = BuildPriorityList(true)
-		local _, _, _, waterName = FindBestItem(waterList)
-		if waterName and waterName ~= lastMacroWater then
-			lastMacroWater = waterName
-			EditMacro(macroIndex, "autorest", 1, "/autorest\n/run if false then UseItemByName(\"" .. waterName .. "\") end", 1)
-		end
-	end
-end
-
--- ============================================================================
 -- Core Actions
 -- ============================================================================
 
 function ADE_Drink()
-	if UnitAffectingCombat("player") then return end
 	if UnitPowerType("player") ~= 0 then return end
 	if UnitMana("player") >= UnitManaMax("player") then return end
 	if IsAlreadyDrinking() then return end
 
-	local waterList = BuildPriorityList(true)
-	local bag, slot, _, foundName = FindBestItem(waterList)
+	local bag, slot, _, foundName = FindBestItem(BuildPriorityList(true))
+	if not bag or not slot then return end
 
-	if bag and slot then
+	if IsComboItem(foundName) and (IsAlreadyEating() or (GetTime() - lastComboUse) < 0.5) then
+		return
+	end
+
+	local _, duration = GetContainerItemCooldown(bag, slot)
+	if not duration or duration == 0 then
+		UseContainerItem(bag, slot)
 		if IsComboItem(foundName) then
-			if IsAlreadyEating() or (GetTime() - lastComboUse) < 0.5 then return end
-		end
-
-		local _, duration = GetContainerItemCooldown(bag, slot)
-		if not duration or duration == 0 then
-			UseContainerItem(bag, slot)
-			if IsComboItem(foundName) then
-				lastComboUse = GetTime()
-			end
+			lastComboUse = GetTime()
 		end
 	end
 end
 
 function ADE_Eat()
-	if UnitAffectingCombat("player") then return end
 	if UnitHealth("player") >= UnitHealthMax("player") then return end
 	if IsAlreadyEating() then return end
 
-	local foodList = BuildPriorityList(false)
-	local bag, slot, _, foundName = FindBestItem(foodList)
+	local bag, slot, _, foundName = FindBestItem(BuildPriorityList(false))
+	if not bag or not slot then return end
 
-	if bag and slot then
+	if IsComboItem(foundName) and (IsAlreadyDrinking() or (GetTime() - lastComboUse) < 0.5) then
+		return
+	end
+
+	local _, duration = GetContainerItemCooldown(bag, slot)
+	if not duration or duration == 0 then
+		UseContainerItem(bag, slot)
 		if IsComboItem(foundName) then
-			if IsAlreadyDrinking() or (GetTime() - lastComboUse) < 0.5 then return end
-		end
-
-		local _, duration = GetContainerItemCooldown(bag, slot)
-		if not duration or duration == 0 then
-			UseContainerItem(bag, slot)
-			if IsComboItem(foundName) then
-				lastComboUse = GetTime()
-			end
+			lastComboUse = GetTime()
 		end
 	end
 end
@@ -230,16 +189,34 @@ function ADE_DrinkAndEat()
 end
 
 -- ============================================================================
--- Events & Slash Commands
+-- Events (Lock nur bei echtem Trink-/Ess-Start)
 -- ============================================================================
 
 local f = CreateFrame("Frame")
-f:RegisterEvent("BAG_UPDATE")
-f:RegisterEvent("PLAYER_ENTERING_WORLD")
-f:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+f:RegisterEvent("CHAT_MSG_SPELL_PERIODIC_SELF_BUFFS")
+f:RegisterEvent("PLAYER_AURAS_CHANGED")
 f:SetScript("OnEvent", function()
-	UpdateMacroDisplay()
+	if event == "CHAT_MSG_SPELL_PERIODIC_SELF_BUFFS" and arg1 then
+		local msg = string.lower(arg1)
+		if string.find(msg, "drink", 1, true) then
+			drinkLockUntil = GetTime() + 1.0
+		end
+		if string.find(msg, "food", 1, true) then
+			eatLockUntil = GetTime() + 1.0
+		end
+	elseif event == "PLAYER_AURAS_CHANGED" then
+		if HasBuffTexture("inv_drink") then
+			drinkLockUntil = GetTime() + 0.5
+		end
+		if HasBuffTexture("inv_misc_fork&knife") then
+			eatLockUntil = GetTime() + 0.5
+		end
+	end
 end)
+
+-- ============================================================================
+-- Slash Commands
+-- ============================================================================
 
 SLASH_ADEDRINK1 = "/autodrink"
 SlashCmdList["ADEDRINK"] = ADE_Drink
